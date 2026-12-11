@@ -260,6 +260,22 @@ def _slide_texts(root: ET.Element) -> List[str]:
     return result
 
 
+def _content_texts(root: ET.Element) -> List[str]:
+    """Scientific slide content, excluding slide-number/date/footer furniture."""
+    result = []
+    for shape in _text_shapes(root):
+        ph = _placeholder(shape)
+        kind = _ph_kind(ph)[1] if ph is not None else "body"
+        name_node = shape.find(".//p:cNvPr", {"p": P_NS})
+        shape_name = (name_node.get("name", "") if name_node is not None else "").strip().casefold()
+        if kind in ("sldNum", "dt", "ftr", "hdr", "sldImg") or re.match(r"^(?:slide|page)[ _-]*(?:number|no\.?)\b", shape_name) or shape_name.startswith(("幻灯片编号", "幻灯片页码", "页码")):
+            continue
+        text = _shape_text(shape)
+        if text.strip():
+            result.append(text)
+    return result
+
+
 def _notes_text(root: ET.Element) -> str:
     shapes = _text_shapes(root)
     body_text = []
@@ -391,7 +407,7 @@ def inspect_deck(path: os.PathLike[str] | str) -> Dict[str, Any]:
             "number": len(slides) + 1,
             "part": slide_part,
             "layout_part": layout_part,
-            "texts": _slide_texts(slide_root),
+            "texts": _slide_texts(slide_root), "content_texts": _content_texts(slide_root),
             "notes": notes,
             "images": images,
         })
@@ -407,7 +423,7 @@ def extract_deck_text(path: os.PathLike[str] | str) -> Dict[int, Dict[str, Any]]
     """Return slide-number-keyed text for evidence extraction pipelines."""
     inspected = inspect_deck(path)
     return {
-        slide["number"]: {"texts": list(slide["texts"]), "notes": slide["notes"]}
+        slide["number"]: {"texts": list(slide.get("content_texts", slide["texts"])), "notes": slide["notes"]}
         for slide in inspected["slides"]
     }
 
@@ -1204,6 +1220,14 @@ def _footer_text(page: Mapping[str, Any]) -> str:
     if isinstance(visual, Mapping):
         for key in ("citation", "source"):
             label = _source_label(visual.get(key))
+            if key == "source" and visual.get(key):
+                label = posixpath.basename(str(visual.get(key)))
+            locators = []
+            for locator in ("page", "slide", "figure", "table", "section"):
+                if visual.get(locator) is not None:
+                    locators.append("%s %s" % (locator, visual[locator]))
+            if locators:
+                label = (label + " " if label else "") + "(" + "; ".join(locators) + ")"
             if label and label not in labels:
                 labels.append(label)
     return "Sources: " + " | ".join(labels) if labels else ""
@@ -1292,15 +1316,268 @@ def _update_app_properties(parts: Dict[str, bytes], slide_count: int) -> None:
     parts[name] = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(root, encoding="utf-8") + b"\n"
 
 
+def _edit_failure(errors: List[Dict[str, Any]], page_id: Any, slide: int,
+                  stage: str, message: str, **details: Any) -> None:
+    """Abort a hybrid edit without writing a partially edited presentation."""
+    entry = {"page_id": page_id, "slide": slide, "stage": stage, "message": message}
+    entry.update(details)
+    errors.append(entry)
+    error = ValueError("Slide %d %s error: %s" % (slide, stage, message))
+    # Callers that need structured diagnostics can inspect this attribute; the
+    # long-standing report-based error API remains unchanged for normal pages.
+    error.errors = [dict(item) for item in errors]
+    raise error
+
+
+def _edit_replacements(page: Mapping[str, Any], errors: List[Dict[str, Any]],
+                       page_id: Any, position: int) -> List[Tuple[str, str]]:
+    raw = page.get("replacements", [])
+    if raw is None:
+        return []
+    if isinstance(raw, (str, bytes, Mapping)) or not isinstance(raw, Sequence):
+        _edit_failure(errors, page_id, position + 1, "replacement",
+                      "replacements must be a list of {old, new} mappings")
+    result: List[Tuple[str, str]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, Mapping) or "old" not in item or "new" not in item:
+            _edit_failure(errors, page_id, position + 1, "replacement",
+                          "replacement %d must contain old and new strings" % index,
+                          replacement=index)
+        old, new = item["old"], item["new"]
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            _edit_failure(errors, page_id, position + 1, "replacement",
+                          "replacement %d requires a non-empty string old and a string new" % index,
+                          replacement=index)
+        result.append((old, new))
+    return result
+
+
+def _text_scopes(root: ET.Element) -> List[List[ET.Element]]:
+    """Return independent a:p scopes, plus rare a:t nodes outside paragraphs."""
+    scopes: List[List[ET.Element]] = []
+    covered = set()
+    for paragraph in root.iter(_q(A_NS, "p")):
+        nodes = [node for node in paragraph.iter() if node.tag == _q(A_NS, "t")]
+        if nodes:
+            scopes.append(nodes)
+            covered.update(id(node) for node in nodes)
+    for node in root.iter(_q(A_NS, "t")):
+        if id(node) not in covered:
+            scopes.append([node])
+    return scopes
+
+
+def _replace_text_once(root: ET.Element, old: str, new: str) -> Tuple[str, int]:
+    """Replace one occurrence, returning (status, occurrence_count).
+
+    Matching is scoped to each paragraph's concatenated a:t values.  Breaks,
+    tabs and paragraph boundaries are deliberately not searchable characters.
+    """
+    matches = []
+    for scope_index, nodes in enumerate(_text_scopes(root)):
+        texts = [node.text or "" for node in nodes]
+        joined = "".join(texts)
+        start = 0
+        while True:
+            index = joined.find(old, start)
+            if index < 0:
+                break
+            matches.append((scope_index, nodes, texts, joined, index))
+            # Overlapping matches are ambiguous too (e.g. aa in aaa).
+            start = index + 1
+    if not matches:
+        return "missing", 0
+    if len(matches) != 1:
+        return "ambiguous", len(matches)
+
+    _, nodes, texts, joined, index = matches[0]
+    end = index + len(old)
+    offsets = []
+    offset = 0
+    for text in texts:
+        offsets.append(offset)
+        offset += len(text)
+    first = next(i for i, text in enumerate(texts)
+                 if offsets[i] <= index < offsets[i] + len(text))
+    last = next(i for i, text in enumerate(texts)
+                if offsets[i] <= end - 1 < offsets[i] + len(text))
+    if first == last:
+        local = index - offsets[first]
+        nodes[first].text = texts[first][:local] + new + texts[first][local + len(old):]
+    else:
+        prefix = texts[first][:index - offsets[first]]
+        suffix = texts[last][end - offsets[last]:]
+        nodes[first].text = prefix + new
+        for affected in range(first + 1, last):
+            nodes[affected].text = ""
+        nodes[last].text = suffix
+    return "ok", 1
+
+
+def _xml_with_blank_text(data: bytes) -> bytes:
+    """Canonical-enough structural comparison with only a:t values blanked."""
+    root = ET.fromstring(data)
+    for node in root.iter(_q(A_NS, "t")):
+        node.text = ""
+    return ET.tostring(root, encoding="utf-8", short_empty_elements=True)
+
+
+def _numbered_clone_part(parts: Mapping[str, bytes], source_part: str, stem: str,
+                         start: int = 1) -> Tuple[str, int]:
+    """Allocate beside the source so unchanged relative rels remain valid."""
+    directory = posixpath.dirname(source_part)
+    extension = posixpath.splitext(source_part)[1] or ".xml"
+    prefix = posixpath.join(directory, stem)
+    number = max(start, _next_part_number(parts, re.escape(prefix) + r"(\d+)" + re.escape(extension)))
+    while True:
+        candidate = "%s%d%s" % (prefix, number, extension)
+        if candidate not in parts:
+            return candidate, number + 1
+        number += 1
+
+
+def _retarget_relationship(data: Optional[bytes], source_owner: str, clone_owner: str,
+                           rel_type: str, old_target: str, new_target: str,
+                           add_if_missing: bool = False) -> Tuple[Optional[bytes], bool]:
+    """Change one required internal target, preserving every other relationship."""
+    if data is None and not add_if_missing:
+        return data, False
+    root = ET.fromstring(data) if data is not None else ET.Element(_q(REL_NS, "Relationships"))
+    found = False
+    for relationship in list(root):
+        if relationship.tag != _q(REL_NS, "Relationship"):
+            continue
+        if relationship.get("Type") != rel_type or relationship.get("TargetMode") == "External":
+            continue
+        target = _resolve_target(source_owner, relationship.get("Target", ""))
+        if target == old_target:
+            relationship.set("Target", _relative_target(clone_owner, new_target))
+            found = True
+            break
+    if not found and add_if_missing:
+        used = {relationship.get("Id", "") for relationship in list(root)}
+        _new_relationship(root, _next_rid(used), rel_type, _relative_target(clone_owner, new_target))
+        found = True
+    if found:
+        return _xml_bytes(root, REL_NS), True
+    return data, False
+
+
+def _notes_body_shapes(root: ET.Element) -> List[ET.Element]:
+    shapes = _text_shapes(root)
+    body = []
+    for shape in shapes:
+        ph = _placeholder(shape)
+        if ph is not None and _ph_kind(ph)[1] == "body":
+            body.append(shape)
+    if body:
+        return body
+    fallback = []
+    for shape in shapes:
+        ph = _placeholder(shape)
+        kind = _ph_kind(ph)[1] if ph is not None else "body"
+        if kind not in ("sldNum", "sldImg", "dt", "ftr", "hdr"):
+            fallback.append(shape)
+    return fallback
+
+
+def _notes_text_events(shape: ET.Element) -> List[Tuple[str, Any]]:
+    events: List[Tuple[str, Any]] = []
+    paragraphs = shape.findall(".//a:p", {"a": A_NS})
+    for paragraph_index, paragraph in enumerate(paragraphs):
+        if paragraph_index:
+            events.append(("fixed", "\n"))
+        for node in paragraph.iter():
+            if node.tag == _q(A_NS, "t"):
+                events.append(("text", node))
+            elif node.tag == _q(A_NS, "br"):
+                events.append(("fixed", "\n"))
+            elif node.tag == _q(A_NS, "tab"):
+                events.append(("fixed", "\t"))
+    return events
+
+
+def _notes_assignment(events: Sequence[Tuple[str, Any]], target: str) -> Optional[Dict[ET.Element, str]]:
+    """Fit target around fixed note breaks without changing non-text XML."""
+    plan: Dict[ET.Element, str] = {}
+    position = 0
+    last_text: Optional[ET.Element] = None
+    for kind, value in events:
+        if kind == "text":
+            last_text = value
+            continue
+        fixed = value
+        if last_text is None:
+            if target[position:position + len(fixed)] != fixed:
+                return None
+            position += len(fixed)
+            continue
+        index = target.find(fixed, position)
+        if index < 0:
+            return None
+        plan[last_text] = target[position:index]
+        position = index + len(fixed)
+        last_text = None
+    if last_text is not None:
+        plan[last_text] = target[position:]
+        position = len(target)
+    if position != len(target):
+        return None
+    return plan
+
+
+def _replace_notes_body(root: ET.Element, target: str) -> bool:
+    """Change a:t values only, returning False if structure cannot represent target."""
+    shapes = _notes_body_shapes(root)
+    original = [(node, node.text) for shape in shapes
+                for node in shape.iter() if node.tag == _q(A_NS, "t")]
+    for selected in shapes:
+        plan = _notes_assignment(_notes_text_events(selected), target)
+        if plan is None:
+            continue
+        for node, _ in original:
+            node.text = ""
+        for node, text in plan.items():
+            node.text = text
+        if _notes_text(root) == target:
+            return True
+        for node, text in original:
+            node.text = text
+    for node, text in original:
+        node.text = text
+    return False
+
+
 def build_deck(base_path_or_none: Optional[os.PathLike[str] | str], pages: Sequence[Mapping[str, Any]],
                visual_paths: Optional[Mapping[Any, os.PathLike[str] | str]], out_path: os.PathLike[str] | str,
                work_dir: Optional[os.PathLike[str] | str] = None) -> Dict[str, Any]:
     """Build a presentation from page dictionaries using only the stdlib.
 
-    Source slide parts are intentionally retained as orphans for fidelity.  The
-    presentation relationship list and ``p:sldIdLst`` expose only new slides.
-    Text that still does not fit after a maximum 4pt body-font reduction is
-    reported in ``overflow`` and is never silently discarded.
+    Pages without ``edit_mode`` use the generated-placeholder path below.  A
+    page with ``edit_mode='preserve'`` and a one-based ``source_slide`` exposes
+    that original slide part (and therefore its original rels/notes) directly.
+    ``edit_mode='surgical'`` instead clones the slide beside its source and
+    changes only requested a:t values.  Replacements are exact, non-empty
+    strings, matched uniquely within each source slide's a:p/concatenated-a:t
+    scope; paragraph boundaries, a:br and a:tab are not searchable separators.
+    A match wholly in one run edits that run, while a cross-run match keeps the
+    prefix/suffix and unaffected runs and places new text in the first run.
+
+    Preserve pages reject visuals, replacements and changed notes.  Surgical
+    pages reject visuals and require at least one replacement or changed notes.
+    Supplying ``notes`` replaces speaker notes only when its string differs
+    from the source.  Unchanged surgical notes are reused; changed existing
+    notes are cloned with only body a:t values changed, apart from the required
+    slide/notes relationship back-reference retargeting.  If the source has no
+    notes part, the ordinary generated-notes fallback is used and reported.
+    Invalid or ambiguous edits raise ValueError with a structured ``errors``
+    attribute and do not write out_path.  Non-hybrid image/layout diagnostics
+    continue to be returned in the report's ``errors`` list.
+
+    Unselected source slide parts intentionally remain orphans for fidelity.
+    The presentation relationship list and ``p:sldIdLst`` expose only requested
+    slides in page order.  Text that still does not fit after a maximum 4pt
+    body-font reduction is reported in ``overflow`` and never silently dropped.
     """
     if isinstance(pages, (str, bytes)) or not isinstance(pages, Sequence):
         raise TypeError("pages must be a sequence of dictionaries")
@@ -1381,8 +1658,207 @@ def build_deck(base_path_or_none: Optional[os.PathLike[str] | str], pages: Seque
     presentation.insert(insertion_index, new_slide_list)
 
     slide_reports = []
+    preservation: List[Dict[str, Any]] = []
     for position, page in enumerate(pages):
         page_id = page.get("id", position)
+        edit_mode = page.get("edit_mode")
+        if edit_mode is not None:
+            slide_number = position + 1
+            if edit_mode not in ("preserve", "surgical"):
+                _edit_failure(errors, page_id, slide_number, "edit_mode",
+                              "edit_mode must be 'preserve' or 'surgical'")
+            source_slide = page.get("source_slide")
+            if (not isinstance(source_slide, int) or isinstance(source_slide, bool)
+                    or source_slide < 1 or source_slide > len(inspected["slides"])):
+                _edit_failure(errors, page_id, slide_number, "source_slide",
+                              "source_slide must be a one-based slide number from the base deck",
+                              source_slide=source_slide)
+            replacements = _edit_replacements(page, errors, page_id, position)
+            visual_value = page.get("visual")
+            visual = visual_value if isinstance(visual_value, Mapping) else {}
+            image_path = visual_paths.get(page_id)
+            if image_path is None and visual.get("path"):
+                image_path = visual.get("path")
+            if image_path is not None or bool(visual_value):
+                _edit_failure(errors, page_id, slide_number, edit_mode,
+                              "new visuals are not allowed for preserve/surgical pages")
+            if edit_mode == "preserve" and replacements:
+                _edit_failure(errors, page_id, slide_number, "preserve",
+                              "text replacements are not allowed in preserve mode")
+
+            source = inspected["slides"][source_slide - 1]
+            source_part = source["part"]
+            source_bytes = parts[source_part]
+            source_rels_name = _rels_name(source_part)
+            source_rels_bytes = parts.get(source_rels_name)
+            source_layout = source.get("layout_part")
+            source_notes_part = None
+            for relationship in _relationship_list(parts, source_part):
+                if (relationship.get("Type") == NOTES_SLIDE_REL
+                        and relationship.get("TargetMode") != "External"):
+                    candidate = _resolve_target(source_part, relationship.get("Target", ""))
+                    if candidate in parts:
+                        source_notes_part = candidate
+                        break
+            source_notes_rels_name = _rels_name(source_notes_part) if source_notes_part else None
+            source_notes_bytes = parts.get(source_notes_part) if source_notes_part else None
+            source_notes_rels_bytes = parts.get(source_notes_rels_name) if source_notes_rels_name else None
+            original_notes = str(source.get("notes", "") or "")
+            desired_notes = str(page.get("notes", "") or "")
+            notes_changed = "notes" in page and desired_notes != original_notes
+            if edit_mode == "preserve" and notes_changed:
+                _edit_failure(errors, page_id, slide_number, "preserve",
+                              "preserve mode cannot change speaker notes; omit notes or supply the original text")
+            if edit_mode == "surgical" and not replacements and not notes_changed:
+                _edit_failure(errors, page_id, slide_number, "surgical",
+                              "an empty replacement list is allowed only when notes change")
+
+            notes_part = source_notes_part
+            notes_mode = "original" if source_notes_part else "none"
+            notes_fallback = False
+            notes_backlink_updated = False
+            notes_xml_integrity = None
+            slide_rels_data = source_rels_bytes
+            if edit_mode == "preserve":
+                slide_part = source_part
+                preserved_xml = parts[slide_part] == source_bytes
+                if not preserved_xml:
+                    _edit_failure(errors, page_id, slide_number, "preserve",
+                                  "the original slide XML changed unexpectedly")
+                final_root = _parse_xml(parts, slide_part)
+                surgical_integrity = None
+                slide_rels_identical = parts.get(source_rels_name) == source_rels_bytes
+            else:
+                clone_start = next_slide_part if posixpath.dirname(source_part) == slide_dir else 1
+                slide_part, allocated_next = _numbered_clone_part(
+                    parts, source_part, "slide", clone_start)
+                if posixpath.dirname(source_part) == slide_dir:
+                    next_slide_part = allocated_next
+                root = _parse_xml(parts, source_part)
+                for replacement_index, (old, new) in enumerate(replacements):
+                    status, occurrences = _replace_text_once(root, old, new)
+                    if status != "ok":
+                        message = ("replacement %d old text is missing from the source slide"
+                                   if status == "missing" else
+                                   "replacement %d old text occurs %d times; exactly one is required"
+                                   % (replacement_index, occurrences))
+                        _edit_failure(errors, page_id, slide_number, "replacement",
+                                      message, replacement=replacement_index, old=old,
+                                      occurrences=occurrences, source_part=source_part)
+                slide_data = _xml_bytes(root) if replacements else source_bytes
+                surgical_integrity = _xml_with_blank_text(source_bytes) == _xml_with_blank_text(slide_data)
+                if not surgical_integrity:
+                    _edit_failure(errors, page_id, slide_number, "surgical_integrity",
+                                  "non-text slide XML changed during surgical editing")
+
+                if notes_changed and source_notes_part:
+                    notes_start = next_notes_part if posixpath.dirname(source_notes_part) == notes_dir else 1
+                    notes_part, allocated_next = _numbered_clone_part(
+                        parts, source_notes_part, "notesSlide", notes_start)
+                    if posixpath.dirname(source_notes_part) == notes_dir:
+                        next_notes_part = allocated_next
+                    notes_root = _parse_xml(parts, source_notes_part)
+                    if not _replace_notes_body(notes_root, desired_notes):
+                        _edit_failure(errors, page_id, slide_number, "notes",
+                                      "the requested notes text cannot be represented by changing only existing body a:t values",
+                                      source_part=source_notes_part)
+                    notes_data = _xml_bytes(notes_root)
+                    notes_xml_integrity = (
+                        _xml_with_blank_text(parts[source_notes_part]) == _xml_with_blank_text(notes_data))
+                    if not notes_xml_integrity:
+                        _edit_failure(errors, page_id, slide_number, "notes",
+                                      "non-text notes XML changed during surgical editing")
+                    notes_rels_data, notes_backlink_updated = _retarget_relationship(
+                        source_notes_rels_bytes, source_notes_part, notes_part, SLIDE_REL,
+                        source_part, slide_part, add_if_missing=True)
+                    slide_rels_data, _ = _retarget_relationship(
+                        source_rels_bytes, source_part, slide_part, NOTES_SLIDE_REL,
+                        source_notes_part, notes_part, add_if_missing=True)
+                    parts[notes_part] = notes_data
+                    if notes_rels_data is not None:
+                        parts[_rels_name(notes_part)] = notes_rels_data
+                    _ensure_override(content_types, notes_part, NOTES_CONTENT_TYPE)
+                    notes_mode = "cloned"
+                elif notes_changed:
+                    notes_part = posixpath.join(notes_dir, "notesSlide%d.xml" % next_notes_part)
+                    next_notes_part += 1
+                    while notes_part in parts:
+                        notes_part = posixpath.join(notes_dir, "notesSlide%d.xml" % next_notes_part)
+                        next_notes_part += 1
+                    parts[notes_part] = _notes_slide(desired_notes)
+                    notes_relationships = []
+                    next_notes_rid = 1
+                    if notes_master:
+                        notes_relationships.append(("rId1", NOTES_MASTER_REL,
+                                                    _relative_target(notes_part, notes_master)))
+                        next_notes_rid = 2
+                    notes_relationships.append(("rId%d" % next_notes_rid, SLIDE_REL,
+                                                _relative_target(notes_part, slide_part)))
+                    parts[_rels_name(notes_part)] = _relationships_xml(notes_relationships)
+                    _ensure_override(content_types, notes_part, NOTES_CONTENT_TYPE)
+                    slide_rels_data, _ = _retarget_relationship(
+                        source_rels_bytes, source_part, slide_part, NOTES_SLIDE_REL,
+                        "", notes_part, add_if_missing=True)
+                    notes_mode = "generated"
+                    notes_fallback = True
+
+                parts[slide_part] = slide_data
+                if slide_rels_data is not None:
+                    parts[_rels_name(slide_part)] = slide_rels_data
+                _ensure_override(content_types, slide_part, SLIDE_CONTENT_TYPE)
+                preserved_xml = None
+                slide_rels_identical = slide_rels_data == source_rels_bytes
+                final_root = _parse_xml(parts, slide_part)
+
+            presentation_rid = _next_rid(used_presentation_rids)
+            used_presentation_rids.add(presentation_rid)
+            _new_relationship(presentation_rels_root, presentation_rid, SLIDE_REL,
+                              _relative_target(presentation_part, slide_part))
+            slide_id_element = _e(new_slide_list, P_NS, "sldId", id=str(next_slide_id))
+            slide_id_element.set(_q(R_NS, "id"), presentation_rid)
+            used_slide_ids.add(next_slide_id)
+            next_slide_id += 1
+            if next_slide_id > 4294967295:
+                next_slide_id = 256
+                while next_slide_id in used_slide_ids:
+                    next_slide_id += 1
+
+            final_notes = desired_notes if notes_changed else original_notes
+            layout_name = ""
+            if source_layout:
+                layout_name = next((item.get("name", "") for item in layouts
+                                    if item.get("part") == source_layout), "")
+            report: Dict[str, Any] = {
+                "page_id": page_id, "slide": slide_number, "part": slide_part,
+                "edit_mode": edit_mode, "source_slide": source_slide,
+                "source_part": source_part, "layout": layout_name,
+                "layout_part": source_layout, "notes_part": notes_part,
+                "notes_mode": notes_mode, "notes_changed": notes_changed,
+                "notes_fallback": notes_fallback, "texts": _content_texts(final_root),
+                "notes": final_notes, "replacements": len(replacements),
+                "placeholders": [],
+            }
+            if edit_mode == "preserve":
+                report["preserved_xml"] = preserved_xml
+                report["preserved_rels"] = slide_rels_identical
+                notes_untouched = True
+                if source_notes_part:
+                    notes_untouched = (
+                        parts.get(source_notes_part) == source_notes_bytes
+                        and parts.get(source_notes_rels_name) == source_notes_rels_bytes)
+                report["preserved_notes"] = notes_untouched
+            else:
+                report["surgical_integrity"] = surgical_integrity
+                report["slide_rels_byte_identical"] = slide_rels_identical
+                report["notes_backlink_updated"] = notes_backlink_updated
+                if notes_xml_integrity is not None:
+                    report["notes_xml_integrity"] = notes_xml_integrity
+            slide_reports.append(report)
+            # Keep a shallow copy so the top-level preservation audit has the
+            # same integrity evidence as the corresponding slide report.
+            preservation.append(dict(report))
+            continue
+
         visual = page.get("visual") if isinstance(page.get("visual"), Mapping) else {}
         image_path = visual_paths.get(page_id)
         if image_path is None and visual.get("path"):
@@ -1562,8 +2038,10 @@ def build_deck(base_path_or_none: Optional[os.PathLike[str] | str], pages: Seque
             while next_slide_id in used_slide_ids:
                 next_slide_id += 1
         slide_reports.append({"page_id": page_id, "slide": position + 1, "part": slide_part,
+                              "edit_mode": "generated", "source_slide": None, "source_part": None,
                               "layout": layout.get("name", ""), "layout_part": layout_part,
-                              "notes_part": notes_part, "placeholders": used_placeholders})
+                              "notes_part": notes_part, "replacements": 0,
+                              "placeholders": used_placeholders})
 
     parts[presentation_part] = _xml_bytes(presentation)
     parts[presentation_rels_name] = _xml_bytes(presentation_rels_root, REL_NS)
@@ -1571,4 +2049,5 @@ def build_deck(base_path_or_none: Optional[os.PathLike[str] | str], pages: Seque
     _update_app_properties(parts, len(pages))
     _write_package(out_path, parts, infos)
     return {"slides": slide_reports, "slide_width": slide_width, "slide_height": slide_height,
-            "template_base": base_path, "overflow": overflow, "media": media_report, "errors": errors}
+            "template_base": base_path, "overflow": overflow, "media": media_report,
+            "preservation": preservation, "errors": errors}

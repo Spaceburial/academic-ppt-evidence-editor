@@ -11,6 +11,9 @@
     "evidence": {"type": "array"},
     "verification": {"type": "array", "items": {"type": "object", "required": ["check", "result"], "properties": {"check": {"type": "string"}, "result": {"type": "string", "enum": ["pass", "fail"]}, "detail": {}, "critical": {"type": "boolean"}}}},
     "page_report": {"type": "array"},
+    "preservation": {"type": "array"},
+    "citation_audit": {"type": "object"},
+    "input_provenance": {"type": "array"},
     "change_log": {"type": "array"},
     "missing_information": {"type": "array"},
     "uncertainty": {"type": "array"}

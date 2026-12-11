@@ -66,8 +66,24 @@ def build_support_catalogs(case_data: dict[str, Any], source_index: dict[str, An
 
     if starting_path:
         try:
-            starting = {"status": "ok", "path": starting_path, **inspect_deck(starting_path)}
-            starting["edit_guidance"] = "The slide number and images array are original media locators. Preserve unaffected claims/notes when the task is local editing; compare final pages against this baseline."
+            inspection = inspect_deck(starting_path)
+            starting = {"status": "ok", "path": starting_path, **inspection}
+            editable_pages = []
+            for slide in inspection.get("slides", []):
+                texts = list(slide.get("content_texts", slide.get("texts", [])))
+                notes = str(slide.get("notes", "") or "")
+                visible_quote = "\n".join(texts).strip()
+                evidence = [{"source": starting_path, "slide": slide["number"], "quote": visible_quote}] if visible_quote else []
+                if notes:
+                    evidence.append({"source": starting_path, "slide": slide["number"], "field": "notes", "quote": notes})
+                editable_pages.append({
+                    "id": "p%02d" % slide["number"], "source_slide": slide["number"], "edit_mode": "preserve",
+                    "role": "source", "title": texts[0] if texts else "Source slide %d" % slide["number"],
+                    "claim": texts[0] if texts else "Source slide %d" % slide["number"], "body": texts[1:],
+                    "notes": notes, "evidence": evidence,
+                })
+            starting["editable_pages"] = editable_pages
+            starting["edit_guidance"] = "Copy editable_pages for unchanged pages and keep edit_mode=preserve. For local text changes use edit_mode=surgical plus replacements:[{old,new}] and final title/body/evidence; set allow_fact_change=true only for an intentional evidence-backed numeric or citation change. If original notes are absent, add notes through surgical mode. Global redesign/retargeting may use generated pages instead."
         except Exception as exc:
             starting = {"status": "failed", "path": starting_path, "error": str(exc)}
     else:

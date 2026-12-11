@@ -131,6 +131,7 @@ def extract_materials(materials: list[dict[str, Any]], work_dir: str | Path, out
         entry: dict[str, Any] = {"id": source_id, **item, "sha256": None, "extracted_text": str(target), "status": "ok", "captions": []}
         try:
             entry["sha256"] = _sha256(path)
+            entry["bytes"] = Path(path).stat().st_size
             suffix = item["suffix"]
             if suffix == ".pdf":
                 marked, pages, info = _extract_pdf(item, target, logs)
