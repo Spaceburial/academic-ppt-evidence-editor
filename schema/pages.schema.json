@@ -22,7 +22,7 @@
           "title": {"type": "string", "minLength": 1, "maxLength": 180},
           "subtitle": {"type": "string"},
           "claim": {"type": "string", "description": "One source-bounded scientific or narrative claim; do not introduce facts absent from evidence."},
-          "body": {"type": "array", "maxItems": 7, "items": {"type": "string", "maxLength": 420}},
+          "body": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 260}},
           "notes": {"type": "string", "minLength": 1, "description": "Speaker guidance, emphasis and transition; not a duplicate of visible bullets and no unsourced new facts."},
           "layout": {"type": ["string", "integer"], "description": "Optional exact layout name or zero-based index from source_index/template inspection."},
           "evidence": {

@@ -28,7 +28,7 @@ Optional `/app/work/contract_values.json` has the form `{"values":{"exact_output
 
 ## Outputs
 
-`/app/output` contains `deck.pptx`, `deck.pdf`, `page-01.png…`, `pages.json`, `outline.json`, `evidence.json`, `layout_map.json`, `source_index.json`, `verification.json`, `export_report.json`, `run_log.json`, `diff.json`, `versions/vN/`, `probe.json`, and `result.json`. The result mirrors all original `output_contract` keys at root and separates parse status from case completion.
+`/app/output` contains `deck.pptx`, `deck.pdf`, `page-01.png…`, `pages.json`, `outline.json`, `evidence.json`, `page_report.json`, `layout_map.json`, `source_index.json`, `verification.json`, `export_report.json`, `run_log.json`, `diff.json`, `versions/vN/`, `probe.json`, and `result.json`. Preparation also emits `evidence_candidates.json`, `visual_catalog.json`, `template_map.json`, and `starting_deck.json`: exact source-sentence retrieval aids, full source-page previews for crop selection, actual layout/placeholder geometry, and original slide/media locators. The result mirrors all original `output_contract` keys at root and separates parse status from case completion.
 
 Every render creates an immutable page/deck snapshot and a field-level diff. To rebuild from an earlier page model as a new recorded version:
 
@@ -38,7 +38,7 @@ python3 /skills/weekly-skill/run.py --case /input/case.json --out /app/output --
 
 ## Validation and limits
 
-The verifier checks contract coverage, exact slide count, narrative roles, notes, quote/locator and numeric provenance, unresolved overflow, PPTX integrity, slide order, layout relationships, unchanged master/layout/theme parts, PDF pages, nonblank previews, and font reporting. `complete` is emitted only when all critical checks pass and no required field is missing.
+The verifier checks contract coverage, exact slide count, narrative roles, notes, quote/locator and numeric provenance, unresolved overflow, PPTX integrity, slide order, layout relationships, unchanged master/layout/theme parts, PDF pages, nonblank previews, and font reporting. `page_report.json` joins each claim, evidence set, notes, layout, preview, overflow state and page checks into one inspection record. `complete` is emitted only when all critical checks pass and no required field is missing.
 
 Text fit is a deterministic estimate rather than renderer-specific font shaping. PDFs with sparse text require OCR or visual inspection. PDF visual regions need explicit normalized coordinates; whole-page excerpts require `full_page=true`. Starting-deck EMF/SVG media and JPEG EXIF rotation are not converted by the stdlib writer. These limits are surfaced in `missing_information` or `uncertainty`.
 

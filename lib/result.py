@@ -57,6 +57,8 @@ def contract_value(field: str, schema: Any, context: dict[str, Any]) -> Any:
         return "evidence.json" if _wants_path(field, schema) else context.get("evidence", [])
     if "layout_map" in folded or ("template" in folded and any(word in folded for word in ("map", "inherit", "report"))):
         return "layout_map.json" if _wants_path(field, schema) else context.get("layout_map", {})
+    if "page_report" in folded or "page_check" in folded or "gold_standard" in folded:
+        return "page_report.json" if _wants_path(field, schema) else context.get("page_report", [])
     if "outline" in folded:
         return "outline.json" if _wants_path(field, schema) else context.get("outline", [])
     if "pages" in folded or "slides" in folded:
@@ -95,7 +97,7 @@ def initial_result(case_data: dict[str, Any], out_dir: str | Path) -> dict[str, 
         "case_status": "blocked" if missing else "incomplete",
         "artifact": {"editable_source": "deck.pptx", "exports": [], "preview": None},
         "evidence": [], "verification": [{"check": "skeleton saved before rendering", "result": "pass"}],
-        "change_log": [], "missing_information": missing, "uncertainty": ["Result is an early incomplete skeleton until final verification finishes."],
+        "page_report": [], "change_log": [], "missing_information": missing, "uncertainty": ["Result is an early incomplete skeleton until final verification finishes."],
     }
     for field in case_data.get("contract_fields", []):
         if field not in result:
@@ -110,6 +112,7 @@ def build_final_result(case_data: dict[str, Any], context: dict[str, Any], curat
         "case_id": case_data["case_id"], "parse": case_data["parse"],
         "case_status": "incomplete", "artifact": artifacts,
         "evidence": context.get("evidence", []), "verification": context.get("verification", []),
+        "page_report": context.get("page_report", []),
         "change_log": context.get("change_log", []), "missing_information": context.get("missing_information", []),
         "uncertainty": context.get("uncertainty", []),
     }

@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from lib.caseio import choose_presentations, load_case, read_json, write_json
+from lib.catalog import build_support_catalogs
 from lib.content import make_auto_pages, normalize_pages, outline_from_pages
 from lib.evidence import verify_page_evidence
 from lib.exporter import export_deck
@@ -52,7 +53,7 @@ def _starting_snapshot(path: str | None, case_id: str) -> dict[str, Any] | None:
         title = texts[0] if texts else "Source slide %d" % number
         body = texts[1:]
         quote = "\n".join(texts)
-        pages.append({"id": "source-%02d" % number, "role": "source", "title": title, "body": body, "notes": item.get("notes", ""), "evidence": [{"source": path, "page": number, "quote": quote}] if quote else []})
+        pages.append({"id": "p%02d" % number, "role": "source", "title": title, "body": body, "notes": item.get("notes", ""), "evidence": [{"source": path, "page": number, "quote": quote}] if quote else []})
     return {"case_id": case_id, "curation": {"status": "starting-deck"}, "pages": pages}
 
 
@@ -101,6 +102,7 @@ def main() -> int:
         curated_input = read_json(args.pages, None) if args.pages else None
         missing = list(case_data.get("missing_information", [])) + extraction_missing
         template_path, starting_path = choose_presentations(case_data.get("materials", []))
+        support_catalogs = build_support_catalogs(case_data, source_index, template_path, starting_path, work, out)
         auto_document = make_auto_pages(case_data, source_index)
         auto_document = normalize_pages(auto_document, case_data)
         work_pages = work / "pages.json"
@@ -114,7 +116,8 @@ def main() -> int:
             "case_id": case_data["case_id"], "one_case_only": True, "requested_slide_count": case_data.get("requested_slide_count"),
             "slide_count_source": case_data.get("slide_count_source"), "template": template_path, "starting_deck": starting_path,
             "pages_source_of_truth": str(work / "pages.json"), "edit_operations": auto_document.get("edit_operations", []),
-            "agent_next": "Read source_digest.md and cited full pages; replace fallback pages with concise scientific claims, exact evidence, notes and source visuals; then rerun with --pages.",
+            "support_catalogs": {"evidence": str(work / "evidence_candidates.json"), "visuals": str(work / "visual_catalog.json"), "template": str(work / "template_map.json"), "starting_deck": str(work / "starting_deck.json")},
+            "agent_next": "Read source_digest.md, evidence_candidates.json and cited full pages; inspect visual_catalog/template_map/starting_deck; replace fallback pages with concise scientific claims, exact evidence, notes and source visuals; then rerun with --pages.",
         }
         write_json(work / "brief.json", brief)
         write_json(out / "brief.json", brief)

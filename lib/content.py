@@ -9,12 +9,12 @@ from typing import Any
 ROLE_SEQUENCE = ["question", "background", "method", "result", "result", "discussion", "limitation", "conclusion"]
 ROLE_KEYWORDS = {
     "question": ("research question", "objective", "aim", "hypothesis", "problem", "asks whether", "we investigate", "this study", "研究问题", "研究目的", "目标", "假设"),
-    "background": ("background", "introduction", "previous", "prior work", "背景", "引言", "已有研究"),
-    "method": ("method", "materials", "experiment", "procedure", "dataset", "model", "方法", "材料", "实验", "数据"),
-    "result": ("result", "we found", "showed", "observed", "outperform", "accuracy", "结果", "发现", "表明", "提高"),
+    "background": ("background", "introduction", "previous", "prior work", "prior", "背景", "引言", "已有研究"),
+    "method": ("method", "materials", "experiment", "procedure", "dataset", "model", "comparison", "compared", "analysis", "analyzed", "collected", "measured", "reviewers", "simulation", "calculated", "implemented", "方法", "材料", "实验", "数据", "比较", "测量", "分析"),
+    "result": ("result", "we found", "showed", "observed", "outperform", "accuracy", "reduced", "increased", "decreased", "improved", "achieved", "yielded", "median", "performance", "outcome", "significant", "结果", "发现", "表明", "提高", "下降", "上升", "提升", "达到", "显著"),
     "discussion": ("discussion", "interpret", "suggest", "implication", "讨论", "解释", "提示"),
-    "limitation": ("limitation", "limited", "however", "future work", "caveat", "局限", "限制", "未来工作", "但"),
-    "conclusion": ("conclusion", "in summary", "overall", "demonstrate", "结论", "总结", "总之"),
+    "limitation": ("limitation", "limited", "however", "future work", "caveat", "cannot", "does not", "not reported", "not clinical", "局限", "限制", "未来工作", "但", "无法", "不能", "未报告"),
+    "conclusion": ("conclusion", "in summary", "overall", "demonstrate", "the results support", "we conclude", "结论", "总结", "总之"),
 }
 ROLE_TITLES = {
     "question": "Research question and objective", "background": "Background and evidence scope",

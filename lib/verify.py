@@ -52,6 +52,8 @@ def verify_and_write(case_data: dict[str, Any], out_dir: str | Path, document: d
     _check(checks, "speaker notes on every slide", notes_ok, "Nonempty true notesSlide required on every page")
     notes_distinct = all(" ".join(page.get("body", [])).strip() != str(page.get("notes", "")).strip() for page in pages)
     _check(checks, "notes add presentation guidance", notes_distinct, "Notes must not merely duplicate visible bullets", critical=False)
+    density = [{"slide": index, "bullets": len(page.get("body", [])), "max_bullet_chars": max([len(str(item)) for item in page.get("body", [])] or [0])} for index, page in enumerate(pages, 1) if len(page.get("body", [])) > 5 or any(len(str(item)) > 260 for item in page.get("body", []))]
+    _check(checks, "readable page content density", not density, density or "At most 5 bullets and 260 characters per bullet", critical=False)
     roles = {str(page.get("role", "")).casefold() for page in pages}
     narrative = {
         "question": any(any(word in role for word in ("question", "background", "title", "opening")) for role in roles),
@@ -101,16 +103,32 @@ def verify_and_write(case_data: dict[str, Any], out_dir: str | Path, document: d
         "preview": previews[0]["file"] if previews else None,
         "previews": [item["file"] for item in previews], "pdf": export.get("pdf"),
         "pages": "pages.json", "outline": "outline.json", "evidence": "evidence.json",
-        "layout_map": "layout_map.json", "diff": "diff.json", "versions": "versions/",
+        "layout_map": "layout_map.json", "page_report": "page_report.json", "diff": "diff.json", "versions": "versions/",
         "source_index": "source_index.json", "run_log": "run_log.json",
     }
     layout_map = {"template_base": base_path, "slides": build.get("slides", []), "slide_width": build.get("slide_width"), "slide_height": build.get("slide_height"), "template_preservation": preservation_detail, "media": build.get("media", [])}
     write_json(out / "layout_map.json", layout_map)
+    page_report = []
+    for number, page in enumerate(pages, 1):
+        related_checks = [item for item in checks if item.get("check", "").startswith("slide %d " % number)]
+        page_overflow = [item for item in build.get("overflow", []) if str(item.get("page_id")) == str(page.get("id"))]
+        page_errors = [item for item in build.get("errors", []) if str(item.get("page_id")) == str(page.get("id"))]
+        slide_layout = next((item for item in build.get("slides", []) if item.get("slide") == number), {})
+        page_report.append({
+            "slide": number, "page_id": page.get("id"), "role": page.get("role"),
+            "claim": page.get("claim"), "title": page.get("title"), "body": page.get("body", []),
+            "notes": page.get("notes", ""), "evidence": [item for item in evidence if item.get("slide") == number],
+            "layout": slide_layout.get("layout"), "layout_part": slide_layout.get("layout_part"),
+            "placeholders": slide_layout.get("placeholders", []), "preview": previews[number - 1]["file"] if number <= len(previews) else None,
+            "overflow": page_overflow, "errors": page_errors, "verification": related_checks,
+            "result": "pass" if not page_overflow and not page_errors and all(item.get("result") == "pass" for item in related_checks) else "fail",
+        })
+    write_json(out / "page_report.json", {"case_id": case_data["case_id"], "pages": page_report})
     verification_path = out / "verification.json"
     context = {
         "artifacts": artifacts, "document": document, "evidence": evidence,
         "outline": outline_from_pages(document),
-        "layout_map": layout_map, "diff": history, "change_log": change_log,
+        "layout_map": layout_map, "page_report": page_report, "diff": history, "change_log": change_log,
         "verification": checks, "missing_information": missing, "uncertainty": uncertainty,
         "source_index": source_index,
     }

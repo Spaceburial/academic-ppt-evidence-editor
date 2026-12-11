@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Runtime result invariant",
   "type": "object",
-  "required": ["case_id", "parse", "case_status", "artifact", "evidence", "verification", "change_log", "missing_information", "uncertainty"],
+  "required": ["case_id", "parse", "case_status", "artifact", "evidence", "verification", "page_report", "change_log", "missing_information", "uncertainty"],
   "properties": {
     "case_id": {"type": "string"},
     "parse": {"type": "object", "properties": {"status": {"type": "string", "enum": ["ok", "partial", "failed"]}, "notes": {"type": "array"}}},
@@ -10,6 +10,7 @@
     "artifact": {"type": "object"},
     "evidence": {"type": "array"},
     "verification": {"type": "array", "items": {"type": "object", "required": ["check", "result"], "properties": {"check": {"type": "string"}, "result": {"type": "string", "enum": ["pass", "fail"]}, "detail": {}, "critical": {"type": "boolean"}}}},
+    "page_report": {"type": "array"},
     "change_log": {"type": "array"},
     "missing_information": {"type": "array"},
     "uncertainty": {"type": "array"}

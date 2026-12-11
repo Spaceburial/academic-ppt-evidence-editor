@@ -4,14 +4,14 @@
 
 # 好作品
 
-Agent 先读取真实 `case.json`、`task.md` 和科研材料，再以 `pages.json` 作为唯一内容事实源。每页包含叙事角色、单一主张、精炼正文、讲解备注、逐字证据和可选原图区域。编辑只修改该 JSON，整册重建并保留字段级 diff；任何已保存版本均可通过 `--rollback N` 作为新版本重建。
+Agent 先读取真实 `case.json`、`task.md` 和科研材料，再以 `pages.json` 作为唯一内容事实源。准备阶段同时生成角色化原文候选、数值事实索引、含图/表题注的真实页预览、模板 placeholder 映射和起始 deck 媒体定位；这些只是检索辅助，Agent 必须回到 cited full page 核对上下文。每页包含叙事角色、单一主张、精炼正文、讲解备注、逐字证据和可选原图区域。编辑只修改该 JSON，整册重建并保留字段级 diff；任何已保存版本均可通过 `--rollback N` 作为新版本重建。
 
 PPTX 内核仅使用 Python 标准库操作 OOXML/OPC：复制实际模板的母版、版式和主题部件，按真实 layout 关系写入 title/body placeholder，几何可继承时不写 `xfrm`，并为每页创建真实 notesSlide。图片按容器最小比例等比缩放；正文最多降 4 pt，不启用 auto-fit，不静默截断。LibreOffice 与 Poppler 负责真实 PDF 和逐页 PNG 导出。
 
-`result.json` 动态镜像原始 `output_contract` 的全部键，分离 `parse.status` 与 `case_status`。验证覆盖合同字段、页数页序、研究主线、备注、逐字引用、数字溯源、模板部件不变、版面溢出、PPTX 完整性、PDF 页数和非空预览。缺材料、扫描件、图坐标缺失、字体或导出异常均进入缺失或不确定性记录。
+`result.json` 动态镜像原始 `output_contract` 的全部键，分离 `parse.status` 与 `case_status`。验证覆盖合同字段、页数页序、研究主线、备注、逐字引用、数字溯源、模板部件不变、版面溢出、PPTX 完整性、PDF 页数和非空预览；`page_report.json` 将每页主张、证据、备注、版式、预览和检查合并为单一复核视图。缺材料、扫描件、图坐标缺失、字体或导出异常均进入缺失或不确定性记录。
 
 # 好效果
 
 本作品以可重复检查替代文字自述：同一页模型驱动 PPTX、证据表、diff 和导出校验，修改一页不会直接改写母版或其他页；缺数字来源、引用错页、未解决溢出和预览缺失都会阻止 `complete`。标准库写入路径避免了目标沙箱没有 `python-pptx` 或 `pip` 时的单点失败。
 
-本地验收：8 页从零示例在约 3.1 秒内达到 `complete`，PPTX、PDF 与 8 张预览齐全；6 页实际起始 deck 的策划编辑保留原图和 10/10 条逐字证据，v1→v2→回退 v1 三次均为 `complete`，且 v1/v3 页面模型完全一致；真实 PDF 的归一化区域裁剪、嵌入与逐页导出均通过。删除 `output_contract` 或科研材料会得到 `blocked`，屏蔽 `python-pptx`/PIL 后仍可生成 PPTX 和 PDF。上述结果属于本地工程检查，不代表平台科学质量分；平台固定案例的基础 Agent/Skill Agent 对照由组织方运行，本说明不预填平台增益或分数。
+本地验收：8 页从零示例在约 3.1 秒内达到 `complete`，PPTX、PDF 与 8 张预览齐全；6 页实际起始 deck 的策划编辑保留原图和 10/10 条逐字证据，v1→v2→回退 v1 三次均为 `complete`，且 v1/v3 页面模型完全一致；首轮 diff 可区分 3 页局部 `update` 与 3 页新增，而非把整册记为删除后重建。真实 PDF 的题注页预览、归一化区域裁剪、嵌入与逐页导出均通过，`page_report` 对每页给出 `pass`。删除 `output_contract` 或科研材料会得到 `blocked`，屏蔽 `python-pptx`/PIL 后仍可生成 PPTX 和 PDF。上述结果属于本地工程检查，不代表平台科学质量分；平台固定案例的基础 Agent/Skill Agent 对照由组织方运行，本说明不预填平台增益或分数。

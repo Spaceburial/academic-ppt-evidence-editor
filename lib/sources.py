@@ -155,6 +155,25 @@ def extract_materials(materials: list[dict[str, Any]], work_dir: str | Path, out
             entry["page_count"] = len(pages)
             entry["characters"] = len(marked)
             entry["captions"] = _captions(marked)
+            if suffix == ".pdf":
+                visual_candidates = []
+                for page_number, page_text in enumerate(pages, 1):
+                    for caption in _captions(page_text):
+                        visual_candidates.append({"source_id": source_id, "source": path, "page": page_number, "caption": caption})
+                entry["visual_candidates"] = visual_candidates
+                preview_dir = work / "figure_pages"
+                preview_dir.mkdir(parents=True, exist_ok=True)
+                preview_pages = sorted({candidate["page"] for candidate in visual_candidates})[:6]
+                for page_number in preview_pages:
+                    output_base = preview_dir / ("%s_page_%d" % (source_id, page_number))
+                    preview_result = run_command(["pdftoppm", "-f", str(page_number), "-l", str(page_number), "-singlefile", "-r", "100", "-png", path, str(output_base)], timeout=45)
+                    logs.append({"stage": "source-page-preview", "source": path, "page": page_number, "returncode": preview_result["returncode"], "duration_sec": preview_result["duration_sec"], "stderr": preview_result["stderr"][-1000:]})
+                    preview_path = output_base.with_suffix(".png")
+                    for candidate in visual_candidates:
+                        if candidate["page"] == page_number and preview_result["returncode"] == 0 and preview_path.is_file():
+                            candidate["preview"] = str(preview_path)
+                if len(preview_pages) < len({candidate["page"] for candidate in visual_candidates}):
+                    entry["visual_preview_limit"] = "Only the first 6 pages containing figure/table captions were rasterized during preparation."
             if suffix == ".pdf" and sum(len(page.strip()) for page in pages) < 400:
                 entry["status"] = "partial"
                 entry["ocr_recommended"] = True
@@ -180,6 +199,11 @@ def extract_materials(materials: list[dict[str, Any]], work_dir: str | Path, out
         if entry.get("captions"):
             digest_lines.append("Captions:")
             digest_lines.extend("- " + caption for caption in entry["captions"][:30])
+            digest_lines.append("")
+        if entry.get("visual_candidates"):
+            digest_lines.append("Visual candidate pages (inspect the real preview before choosing a normalized bbox):")
+            for candidate in entry["visual_candidates"][:20]:
+                digest_lines.append("- Page %d: %s%s" % (candidate["page"], candidate["caption"], "; preview `" + candidate["preview"] + "`" if candidate.get("preview") else ""))
             digest_lines.append("")
         if entry["status"] == "ok" and entry["name"] != "task.md":
             try:
