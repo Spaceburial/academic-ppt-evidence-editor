@@ -1,0 +1,8 @@
+{
+  "canvas": {"aspect": "inherit", "fallback_width_emu": 12192000, "fallback_height_emu": 6858000},
+  "placeholder_policy": "Use actual template layout names/indices; omit title/body xfrm when inherited geometry exists; never modify the master.",
+  "font_policy": "Do not override theme font families. Body size may descend by at most 4pt; unresolved overflow fails verification.",
+  "image_policy": "PNG/JPEG only; scale=min(frame_width/image_width,frame_height/image_height), center, lock aspect; no generated scientific imagery.",
+  "roles": ["title", "question", "background", "method", "result", "discussion", "limitation", "conclusion"],
+  "footer": {"source_locators": true, "slide_number": true, "font_points": 9}
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Generic one-case input adapter",
+  "type": "object",
+  "required": ["output_contract"],
+  "properties": {
+    "case_id": {"type": "string"},
+    "id": {"type": "string"},
+    "output_contract": {"type": ["object", "array"], "description": "Original organizer contract; keys are discovered at runtime rather than hard-coded."},
+    "slide_count": {"type": "integer", "minimum": 1, "maximum": 100},
+    "audience": {"type": "string"},
+    "language": {"type": "string"},
+    "files": {"type": ["array", "object"], "description": "Paths are examples only; the adapter also recursively discovers actual files under /input."}
+  },
+  "description": "The actual organizer case.json and task.md override this permissive adapter. Required input failures are reported, not replaced with guesses."
+}

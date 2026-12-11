@@ -1,0 +1,133 @@
+"""Cross-artifact acceptance checks and status derivation."""
+from __future__ import annotations
+
+import re
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from .caseio import write_json
+from .content import outline_from_pages
+from .ooxml import inspect_deck
+from .result import build_final_result, write_result
+
+
+def _check(checks: list[dict[str, Any]], name: str, passed: bool, detail: Any, critical: bool = True) -> None:
+    checks.append({"check": name, "result": "pass" if passed else "fail", "detail": detail, "critical": critical})
+
+
+def _template_preserved(base: str | None, output: str) -> tuple[bool, str]:
+    if not base:
+        return False, "No organizer template/starting deck was available; fallback master used"
+    prefixes = ("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/")
+    try:
+        with zipfile.ZipFile(base, "r") as source, zipfile.ZipFile(output, "r") as generated:
+            names = [name for name in source.namelist() if name.startswith(prefixes) and not name.endswith("/")]
+            changed = [name for name in names if name not in generated.namelist() or source.read(name) != generated.read(name)]
+        return not changed, {"base": base, "parts_checked": len(names), "changed_or_missing": changed}
+    except (OSError, zipfile.BadZipFile) as exc:
+        return False, str(exc)
+
+
+def _font_embedding(export: dict[str, Any]) -> tuple[bool, str]:
+    lines = export.get("fonts", [])
+    data = []
+    for line in lines:
+        match = re.search(r"\s+(yes|no)\s+(yes|no)\s+(yes|no)\s+\d+\s+\d+\s*$", line)
+        if match:
+            data.append(match.group(1))
+    if not data:
+        return False, "No parseable pdffonts rows; inspect export_report.json"
+    return all(value == "yes" for value in data), {"fonts": len(data), "not_embedded": data.count("no")}
+
+
+def verify_and_write(case_data: dict[str, Any], out_dir: str | Path, document: dict[str, Any], source_index: dict[str, Any], evidence: list[dict[str, Any]], evidence_checks: list[dict[str, Any]], build: dict[str, Any], export: dict[str, Any], history: dict[str, Any], change_log: list[dict[str, Any]], missing: list[dict[str, Any]], uncertainty: list[dict[str, Any]], curated_contract: dict[str, Any] | None, deck_path: str | Path, base_path: str | None) -> dict[str, Any]:
+    out = Path(out_dir)
+    pages = document.get("pages", [])
+    checks: list[dict[str, Any]] = list(evidence_checks)
+    requested = case_data.get("requested_slide_count")
+    _check(checks, "requested slide count", requested is None or requested == len(pages), {"requested": requested, "actual": len(pages), "source": case_data.get("slide_count_source")})
+    _check(checks, "minimum evidence coverage", len(evidence) >= min(5, len(pages)), {"evidence_items": len(evidence), "required_minimum": min(5, len(pages))})
+    notes_ok = all(str(page.get("notes", "")).strip() for page in pages)
+    _check(checks, "speaker notes on every slide", notes_ok, "Nonempty true notesSlide required on every page")
+    notes_distinct = all(" ".join(page.get("body", [])).strip() != str(page.get("notes", "")).strip() for page in pages)
+    _check(checks, "notes add presentation guidance", notes_distinct, "Notes must not merely duplicate visible bullets", critical=False)
+    roles = {str(page.get("role", "")).casefold() for page in pages}
+    narrative = {
+        "question": any(any(word in role for word in ("question", "background", "title", "opening")) for role in roles),
+        "method": any(any(word in role for word in ("method", "approach", "design")) for role in roles),
+        "result": any(any(word in role for word in ("result", "finding", "evaluation")) for role in roles),
+        "limitation": any(any(word in role for word in ("limitation", "uncertainty", "caveat")) for role in roles),
+        "conclusion": any(any(word in role for word in ("conclusion", "takeaway", "summary")) for role in roles),
+    }
+    _check(checks, "research narrative roles", all(narrative.values()), narrative)
+    _check(checks, "no unresolved text overflow", not build.get("overflow"), build.get("overflow", []))
+    _check(checks, "all requested visuals resolved", not build.get("errors"), build.get("errors", []))
+    deck = Path(deck_path)
+    inspected = None
+    try:
+        with zipfile.ZipFile(deck, "r") as archive:
+            corrupt = archive.testzip()
+            autofit = []
+            for report in build.get("slides", []):
+                part = report.get("part")
+                if part in archive.namelist():
+                    text = archive.read(part)
+                    if b"normAutofit" in text or b"spAutoFit" in text:
+                        autofit.append(part)
+        inspected = inspect_deck(deck)
+        _check(checks, "editable PPTX package opens", corrupt is None, {"bytes": deck.stat().st_size, "zip_error": corrupt})
+        _check(checks, "PPTX slide order and count", len(inspected["slides"]) == len(pages), {"pptx": len(inspected["slides"]), "pages_json": len(pages)})
+        _check(checks, "true notes slides retained", all(slide.get("notes", "").strip() for slide in inspected["slides"]), [slide["number"] for slide in inspected["slides"] if not slide.get("notes", "").strip()])
+        _check(checks, "actual slide-layout relationship per slide", all(slide.get("layout_part") for slide in inspected["slides"]), [slide["number"] for slide in inspected["slides"] if not slide.get("layout_part")])
+        _check(checks, "automatic text compression disabled", not autofit, autofit or "No normAutofit/spAutoFit in generated slide parts")
+    except Exception as exc:
+        _check(checks, "editable PPTX package opens", False, str(exc))
+    preserved, preservation_detail = _template_preserved(base_path, str(deck))
+    _check(checks, "organizer master/layout/theme preserved", preserved, preservation_detail, critical=base_path is not None)
+    pdf_ok = bool(export.get("pdf")) and (out / str(export.get("pdf"))).is_file()
+    _check(checks, "real PDF export", pdf_ok, export.get("errors", []))
+    _check(checks, "PDF page count", export.get("page_count") == len(pages), {"pdf": export.get("page_count"), "pptx": len(pages)})
+    previews = export.get("previews", [])
+    previews_ok = len(previews) == len(pages) and all(item.get("bytes", 0) >= 1000 and item.get("dimensions") for item in previews)
+    _check(checks, "nonblank per-page PNG previews", previews_ok, {"count": len(previews), "small_or_invalid": [item for item in previews if item.get("bytes", 0) < 1000 or not item.get("dimensions")]})
+    if previews:
+        dimensions = {tuple(item.get("dimensions") or []) for item in previews}
+        _check(checks, "consistent preview page geometry", len(dimensions) == 1, sorted(dimensions))
+    fonts_ok, font_detail = _font_embedding(export)
+    _check(checks, "exported PDF fonts embedded", fonts_ok, font_detail, critical=False)
+    artifacts = {
+        "editable_source": "deck.pptx", "exports": [name for name in [export.get("pdf")] if name],
+        "preview": previews[0]["file"] if previews else None,
+        "previews": [item["file"] for item in previews], "pdf": export.get("pdf"),
+        "pages": "pages.json", "outline": "outline.json", "evidence": "evidence.json",
+        "layout_map": "layout_map.json", "diff": "diff.json", "versions": "versions/",
+        "source_index": "source_index.json", "run_log": "run_log.json",
+    }
+    layout_map = {"template_base": base_path, "slides": build.get("slides", []), "slide_width": build.get("slide_width"), "slide_height": build.get("slide_height"), "template_preservation": preservation_detail, "media": build.get("media", [])}
+    write_json(out / "layout_map.json", layout_map)
+    verification_path = out / "verification.json"
+    context = {
+        "artifacts": artifacts, "document": document, "evidence": evidence,
+        "outline": outline_from_pages(document),
+        "layout_map": layout_map, "diff": history, "change_log": change_log,
+        "verification": checks, "missing_information": missing, "uncertainty": uncertainty,
+        "source_index": source_index,
+    }
+    result, contract_missing = build_final_result(case_data, context, curated_contract)
+    _check(checks, "output_contract required fields", not contract_missing, contract_missing or "Every required key has a non-empty value")
+    result["verification"] = checks
+    write_json(verification_path, {"checks": checks})
+    critical_failures = [item for item in checks if item.get("result") == "fail" and item.get("critical", True)]
+    input_blocking = [item for item in missing if str(item.get("field", "")).startswith(("case", "output_contract", "materials", "task.md", "source:"))]
+    if critical_failures or result.get("missing_information"):
+        status = "blocked" if contract_missing or input_blocking or case_data["parse"]["status"] == "failed" else "incomplete"
+    else:
+        status = "complete"
+    result["case_status"] = status
+    for field in case_data.get("contract_fields", []):
+        if field.casefold() in ("status", "case_status", "completion_status"):
+            result[field] = status
+    result["uncertainty"] = list(dict.fromkeys(str(item) for item in uncertainty))
+    write_result(out, result)
+    return result

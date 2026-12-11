@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent-curated academic presentation pages",
+  "type": "object",
+  "required": ["case_id", "pages"],
+  "properties": {
+    "case_id": {"type": "string"},
+    "slide_count": {"type": "integer"},
+    "requested_slide_count": {"type": ["integer", "null"]},
+    "language": {"type": "string"},
+    "audience": {"type": "string"},
+    "curation": {"type": "object", "properties": {"status": {"type": "string", "enum": ["fallback", "curated", "starting-deck"]}}},
+    "edit_operations": {"type": "array", "items": {"type": "object", "properties": {"op": {"type": "string"}, "instruction": {"type": "string"}, "reason": {"type": "string"}}}},
+    "pages": {
+      "type": "array", "minItems": 1, "maxItems": 60,
+      "items": {
+        "type": "object",
+        "required": ["id", "role", "title", "body", "claim", "notes", "evidence"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+          "role": {"type": "string", "description": "Narrative role: title/question/background/method/result/discussion/limitation/conclusion or an explicit combination."},
+          "title": {"type": "string", "minLength": 1, "maxLength": 180},
+          "subtitle": {"type": "string"},
+          "claim": {"type": "string", "description": "One source-bounded scientific or narrative claim; do not introduce facts absent from evidence."},
+          "body": {"type": "array", "maxItems": 7, "items": {"type": "string", "maxLength": 420}},
+          "notes": {"type": "string", "minLength": 1, "description": "Speaker guidance, emphasis and transition; not a duplicate of visible bullets and no unsourced new facts."},
+          "layout": {"type": ["string", "integer"], "description": "Optional exact layout name or zero-based index from source_index/template inspection."},
+          "evidence": {
+            "type": "array", "minItems": 1,
+            "items": {
+              "type": "object", "required": ["source", "quote"],
+              "properties": {
+                "source": {"type": "string", "description": "Actual source path, basename, or Sxx identifier from source_index.json."},
+                "page": {"type": "integer", "minimum": 1},
+                "slide": {"type": "integer", "minimum": 1},
+                "row": {"type": "integer", "minimum": 1},
+                "field": {"type": ["string", "integer"]},
+                "figure": {"type": "string"}, "table": {"type": "string"}, "section": {"type": "string"},
+                "quote": {"type": "string", "minLength": 1, "description": "Verbatim contiguous source text; whitespace normalization is allowed."}
+              },
+              "anyOf": [{"required": ["page"]}, {"required": ["slide"]}, {"required": ["row"]}, {"required": ["field"]}]
+            }
+          },
+          "visual": {
+            "type": "object",
+            "description": "Optional real source visual. PDF requires page and normalized bbox unless full_page=true. PPTX requires slide and one-based image index.",
+            "properties": {
+              "source": {"type": "string"}, "page": {"type": "integer", "minimum": 1},
+              "slide": {"type": "integer", "minimum": 1}, "image": {"type": "integer", "minimum": 1},
+              "bbox": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+              "full_page": {"type": "boolean"}, "dpi": {"type": "integer", "minimum": 100, "maximum": 180},
+              "caption": {"type": "string"}
+            },
+            "required": ["source"]
+          }
+        }
+      }
+    }
+  }
+}

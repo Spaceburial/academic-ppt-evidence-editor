@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Runtime result invariant",
+  "type": "object",
+  "required": ["case_id", "parse", "case_status", "artifact", "evidence", "verification", "change_log", "missing_information", "uncertainty"],
+  "properties": {
+    "case_id": {"type": "string"},
+    "parse": {"type": "object", "properties": {"status": {"type": "string", "enum": ["ok", "partial", "failed"]}, "notes": {"type": "array"}}},
+    "case_status": {"type": "string", "enum": ["complete", "incomplete", "blocked", "failed"]},
+    "artifact": {"type": "object"},
+    "evidence": {"type": "array"},
+    "verification": {"type": "array", "items": {"type": "object", "required": ["check", "result"], "properties": {"check": {"type": "string"}, "result": {"type": "string", "enum": ["pass", "fail"]}, "detail": {}, "critical": {"type": "boolean"}}}},
+    "change_log": {"type": "array"},
+    "missing_information": {"type": "array"},
+    "uncertainty": {"type": "array"}
+  },
+  "description": "At runtime every key in the original case.json output_contract is also mirrored at the root, including keys not declared in this generic schema."
+}

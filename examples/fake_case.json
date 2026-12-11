@@ -1,0 +1,25 @@
+{
+  "case_id": "EXAMPLE-SYNTHETIC-001",
+  "title": "Synthetic checklist example",
+  "slide_count": 8,
+  "audience": "example reviewers",
+  "language": "en",
+  "files": {
+    "source": "example_source.md",
+    "template": "template.pptx"
+  },
+  "output_contract": {
+    "type": "object",
+    "properties": {
+      "editable_presentation": {"type": "string"},
+      "rendered_pdf": {"type": "string"},
+      "page_evidence": {"type": "array"},
+      "speaker_notes": {"type": "array"},
+      "revision_diff": {"type": "object"},
+      "slide_count": {"type": "integer"},
+      "case_status": {"type": "string"},
+      "uncertainty": {"type": "array"}
+    },
+    "required": ["editable_presentation", "rendered_pdf", "page_evidence", "speaker_notes", "revision_diff", "slide_count", "case_status", "uncertainty"]
+  }
+}
